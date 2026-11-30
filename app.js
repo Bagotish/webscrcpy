@@ -1293,11 +1293,32 @@ import {
           connection = await device.connect();
         } catch (err) {
           if (err instanceof AdbDaemonWebUsbDevice.DeviceBusyError) {
-            logTerm('Device is busy or in use by another program (adb server / scrcpy).\nClose scrcpy and run "adb kill-server" in your terminal, then try again.', 'error');
-            logTerm('Tip: `adb kill-server` only stops the background adb daemon — it does not affect your Wi-Fi connection.', 'system');
-            return;
+            // The native adb daemon is holding the phone's USB interface.
+            // Ask the bridge to stop it, then retry once automatically.
+            logTerm('Phone is held by the adb daemon — asking the bridge to release it…', 'warn');
+            let released = false;
+            try {
+              const res = await fetch(`${bridgeBase()}/adb/kill-server`, { method: 'POST', cache: 'no-store' });
+              released = (await res.json()).ok === true;
+            } catch {}
+            if (released) {
+              await new Promise((r) => setTimeout(r, 1200));
+              try {
+                connection = await device.connect();
+                logTerm('Released — connected.', 'system');
+              } catch (retryErr) {
+                if (retryErr instanceof AdbDaemonWebUsbDevice.DeviceBusyError) {
+                  logTerm('Still busy after releasing adb. Another program (scrcpy?) is using the phone — close it and try again.', 'error');
+                  return;
+                }
+                throw retryErr;
+              }
+            } else {
+              logTerm('Could not stop the adb daemon. Run "adb kill-server" in your terminal, then try again.\nTip: `adb kill-server` only stops the background daemon — it does not affect your Wi-Fi connection.', 'error');
+              return;
+            }
           }
-          throw err;
+          if (!(err instanceof AdbDaemonWebUsbDevice.DeviceBusyError)) throw err;
         }
 
         await startAdbSession(connection, device.serial, 'usb');

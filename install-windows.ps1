@@ -550,6 +550,17 @@ async function onRequest(request, response) {
     return handleShare(request, response, replyJson);
   }
 
+  // Release the phone from the native adb daemon so WebUSB (the browser) can
+  // claim it. Chrome cannot share the USB interface with adb, and anything
+  // from a stray `adb devices` to a sync tool can start the daemon again.
+  if (request.method === 'POST' && (request.url === '/adb/kill-server' || request.url.startsWith('/adb/kill-server?'))) {
+    const bin = findAdb();
+    if (!bin) { replyJson(500, { ok: false, message: 'adb not found on this Mac.' }); return; }
+    const result = await runAdb(bin, ['kill-server'], 10000);
+    replyJson(200, { ok: result.ok, message: result.ok ? 'adb daemon stopped.' : (result.stderr || 'adb kill-server failed.') });
+    return;
+  }
+
   // List every phone this Mac can see over mDNS. This is what lets the app
   // connect without the user ever reading an IP off the phone screen.
   if (request.method === 'GET' && request.url.startsWith('/devices')) {
