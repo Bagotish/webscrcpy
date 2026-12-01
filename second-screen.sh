@@ -35,6 +35,7 @@ say "✅ adb: $ADB_BIN"
 # ---------------------------------------------------------------- device
 say ""
 say "🔌 Plug your phone or tablet in with a USB cable"
+say "   Disconnect USB Mirror in WebScrcpy first so adb can use the cable."
 say "   Unlock it and tap 'Allow' when it asks about USB debugging."
 say ""
 
@@ -46,7 +47,7 @@ for i in $(seq 1 30); do
     sleep 1
 done
 say ""
-[ -n "$SERIAL" ] || die "No USB device detected. Check the cable, unlock it, and allow USB debugging."
+[ -n "$SERIAL" ] || die "No USB device detected. Disconnect WebScrcpy USB Mirror and other scrcpy sessions, check the data cable, and allow USB debugging."
 say "✅ Device: $SERIAL"
 
 MODEL=$("$ADB_BIN" -s "$SERIAL" shell getprop ro.product.model 2>/dev/null | tr -d '\r')
@@ -75,7 +76,6 @@ say "✅ Helper running on port ${BRIDGE_PORT}"
 # removes the need for Wi-Fi or an IP address.
 say ""
 say "🔗 Wiring the device to this Mac…"
-"$ADB_BIN" -s "$SERIAL" reverse --remove-all >/dev/null 2>&1
 if ! "$ADB_BIN" -s "$SERIAL" reverse "tcp:${BRIDGE_PORT}" "tcp:${BRIDGE_PORT}" >/dev/null 2>&1; then
     die "adb reverse failed. Some devices disable it; try another cable or port."
 fi

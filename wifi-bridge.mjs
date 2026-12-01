@@ -11,6 +11,7 @@ import { discoverAdb } from './mdns.mjs';
 
 const port = Number(process.env.WIFI_BRIDGE_PORT || 8765);
 const securePort = Number(process.env.WIFI_BRIDGE_TLS_PORT || 8766);
+const lanShare = process.env.WIFI_BRIDGE_LAN_SHARE === '1';
 const certDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'wifi-bridge-certs');
 
 function allowedOrigin(origin) {
@@ -20,8 +21,20 @@ function allowedOrigin(origin) {
   if (url.protocol === 'file:') return true;
   const local = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
   if ((url.protocol === 'http:' || url.protocol === 'https:') && local) return true;
-  if (url.protocol === 'https:' && (url.hostname === 'webscrcpy.vercel.app' || url.hostname.endsWith('.vercel.app'))) return true;
+  if (url.origin === 'https://webscrcpy.vercel.app') return true;
   return false;
+}
+
+function isLoopback(request) {
+  return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
+}
+
+function isSameOrigin(request) {
+  const origin = request.headers.origin;
+  const base = `${request.socket.encrypted ? 'https' : 'http'}://${request.headers.host}`;
+  let host;
+  try { host = new URL(base).hostname; } catch { return false; }
+  return (host === 'localhost' || host === '[::1]' || isLanAddress(host)) && (!origin || origin === base);
 }
 
 function isLanAddress(host) {
@@ -202,6 +215,14 @@ async function mdnsDiscover(force = false) {
 
 async function onRequest(request, response) {
   const origin = request.headers.origin || '';
+  const pathname = request.url.split('?')[0];
+  const shareRoute = pathname === '/share' || pathname.startsWith('/share/');
+  const privileged = /^\/(?:discover|probe|devices|pair|screen)/.test(pathname) && pathname !== '/second-screen.html' && pathname !== '/second-screen.sh';
+  if ((privileged && !isLoopback(request)) || (shareRoute && ((!lanShare && !isLoopback(request)) || !isSameOrigin(request)))) {
+    response.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    response.end(JSON.stringify({ ok: false, message: shareRoute ? 'Open Share directly on the bridge. LAN Share must be enabled on the host.' : 'This feature is only available through the local bridge or USB tunnel.' }));
+    return;
+  }
   if (request.method === 'OPTIONS' || request.headers['access-control-request-private-network']) {
     response.writeHead(204, {
       'Access-Control-Allow-Origin': allowedOrigin(origin) ? origin : 'null',
@@ -213,7 +234,7 @@ async function onRequest(request, response) {
     response.end();
     return;
   }
-  if (request.method === 'GET' && (request.url.startsWith('/discover') || request.url.startsWith('/probe') || request.url.startsWith('/devices') || request.url.startsWith('/pair') || request.url.startsWith('/screen') || request.url.startsWith('/share'))) {
+  if (privileged) {
     // These endpoints make the bridge dial arbitrary hosts: refuse any origin that
     // is not the app, otherwise a random website could use this Mac as a scanner.
     if (!allowedOrigin(origin)) {
@@ -232,23 +253,17 @@ async function onRequest(request, response) {
     response.end(JSON.stringify(body));
   };
 
+  if (request.method === 'GET' && pathname === '/health') {
+    replyJson(200, { ok: true });
+    return;
+  }
+
   // ---------------------------------------------------------------- share
   // Clipboard/file exchange between this Mac and whatever opened the app
   // (phone over USB, another computer over Tailscale/LAN). Items live in
   // memory, capped, and expire after 24h so nothing lingers.
-  if (request.url.startsWith('/share')) {
+  if (shareRoute) {
     return handleShare(request, response, replyJson);
-  }
-
-  // Release the phone from the native adb daemon so WebUSB (the browser) can
-  // claim it. Chrome cannot share the USB interface with adb, and anything
-  // from a stray `adb devices` to a sync tool can start the daemon again.
-  if (request.method === 'POST' && (request.url === '/adb/kill-server' || request.url.startsWith('/adb/kill-server?'))) {
-    const bin = findAdb();
-    if (!bin) { replyJson(500, { ok: false, message: 'adb not found on this Mac.' }); return; }
-    const result = await runAdb(bin, ['kill-server'], 10000);
-    replyJson(200, { ok: result.ok, message: result.ok ? 'adb daemon stopped.' : (result.stderr || 'adb kill-server failed.') });
-    return;
   }
 
   // List every phone this Mac can see over mDNS. This is what lets the app
@@ -386,7 +401,7 @@ async function onRequest(request, response) {
     const pagePath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.html');
     if (fs.existsSync(pagePath)) {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      response.end(fs.readFileSync(pagePath));
+      response.end(fs.readFileSync(pagePath, 'utf8').replace('<head>', '<head><meta name="webscrcpy-bridge">'));
       return;
     }
   }
@@ -489,8 +504,8 @@ async function onRequest(request, response) {
     return;
   }
 
-  response.writeHead(200, { 'content-type': 'text/plain' });
-  response.end('webscrcpy wifi bridge\n');
+  response.writeHead(404, { 'content-type': 'text/plain' });
+  response.end('Not found\n');
 }
 
 // ---------------------------------------------------------------- second screen
@@ -797,6 +812,7 @@ function handleShare(request, response, replyJson) {
     return;
   }
 
+  shareSweep();
   // Download: /share/<id> for files, /share/<id>/raw for raw text.
   const downloadMatch = pathname.match(/^\/share\/([a-z0-9]+)(\/raw)?$/);
   if (method === 'GET' && downloadMatch) {
@@ -822,9 +838,10 @@ function handleShare(request, response, replyJson) {
     }
     const stat = fs.statSync(item.file);
     response.writeHead(200, {
-      'content-type': item.mime || 'application/octet-stream',
+      'content-type': 'application/octet-stream',
+      'x-content-type-options': 'nosniff',
       'content-length': stat.size,
-      'content-disposition': `attachment; filename="${encodeURIComponent(item.name)}"`,
+      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(item.name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16)}`)}`,
       'cache-control': 'no-store',
     });
     fs.createReadStream(item.file).pipe(response);
@@ -834,6 +851,7 @@ function handleShare(request, response, replyJson) {
   // Upload text.
   if (method === 'POST' && pathname === '/share/text') {
     let body = '';
+    request.setEncoding('utf8');
     request.on('data', (chunk) => {
       body += chunk;
       if (body.length > SHARE_MAX_TEXT) {
@@ -844,12 +862,12 @@ function handleShare(request, response, replyJson) {
     request.on('end', () => {
       if (!request.readableEnded && request.destroyed) return;
       let parsed;
-      try { parsed = JSON.parse(body || '{}'); } catch { parsed = {}; }
-      const text = String(parsed.text ?? body ?? '');
+      try { parsed = JSON.parse(body || '{}'); } catch { replyJson(400, { ok: false, message: 'Invalid JSON.' }); return; }
+      const text = typeof parsed?.text === 'string' ? parsed.text : '';
       if (!text) { replyJson(400, { ok: false, message: 'Empty.' }); return; }
       const id = `t${++shareSeq}${Date.now().toString(36)}`;
       shareItems.set(id, {
-        kind: 'text', name: parsed.name || 'text', text,
+        kind: 'text', name: String(parsed.name || 'text').slice(0, 200), text,
         size: Buffer.byteLength(text), mime: 'text/plain', at: Date.now(),
       });
       shareSweep();
@@ -918,7 +936,7 @@ function handleShare(request, response, replyJson) {
 
 function onUpgrade(request, socket, head) {
   const origin = request.headers.origin || '';
-  if (!allowedOrigin(origin)) {
+  if (!isLoopback(request) || !allowedOrigin(origin)) {
     socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
     socket.destroy();
     return;
@@ -990,11 +1008,9 @@ function onUpgrade(request, socket, head) {
 
 const server = http.createServer(onRequest);
 server.on('upgrade', onUpgrade);
-// Bind every interface: phones on the LAN and machines on Tailscale open the
-// app straight at http://<mac-ip>:8765. Uploader-guarded endpoints
-// (/discover, /probe, /pair, /screen, /share) still check Origin themselves.
-server.listen(port, () => {
-  console.log(`Wi-Fi bridge listening on http://0.0.0.0:${port}`);
+const httpHost = lanShare ? '0.0.0.0' : '127.0.0.1';
+server.listen(port, httpHost, () => {
+  console.log(`Wi-Fi bridge listening on http://${httpHost}:${port}`);
 });
 
 function loadOrGenerateCerts() {
@@ -1020,8 +1036,8 @@ const certs = loadOrGenerateCerts();
 if (certs) {
   const secure = https.createServer(certs, onRequest);
   secure.on('upgrade', onUpgrade);
-  secure.listen(securePort, () => {
-    console.log(`Wi-Fi bridge listening on https://0.0.0.0:${securePort}`);
+  secure.listen(securePort, '127.0.0.1', () => {
+    console.log(`Wi-Fi bridge listening on https://127.0.0.1:${securePort}`);
   });
 } else {
   console.log('No wifi-bridge-certs found, wss://127.0.0.1 is disabled (only ws://127.0.0.1:8765 is active).');

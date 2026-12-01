@@ -213,7 +213,7 @@ import {
           permsBox.classList.add('hidden');
           return;
         }
-        if (!res.ok) return;
+        if (!res.ok) throw new Error('Permission check unavailable from this address. Open the local bridge on the Mac or use the USB tunnel.');
         unsupported.classList.add('hidden');
         const info = await res.json();
         const items = [
@@ -227,8 +227,10 @@ import {
             <span class="text-zinc-500">${ok ? 'allowed' : 'needs approval on the Mac'}</span>
           </div>`).join('');
         permsBox.classList.remove('hidden');
-      } catch {
-        // Bridge not reachable: leave the panel quiet.
+      } catch (err) {
+        unsupported.classList.add('hidden');
+        rows.textContent = err instanceof TypeError ? 'Cannot reach the bridge. Start the helper on the Mac and try again.' : err.message;
+        permsBox.classList.remove('hidden');
       }
     }
 
@@ -249,6 +251,11 @@ import {
     const sharePanel = document.getElementById('sharePanel');
     const btnShare = document.getElementById('btnShare');
     const shareBadge = document.getElementById('shareBadge');
+    const servedByBridge = !!document.querySelector('meta[name="webscrcpy-bridge"]');
+
+    function escapeShareText(value) {
+      return String(value).replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[ch]);
+    }
 
     function fmtBytes(n) {
       if (n < 1024) return `${n} B`;
@@ -258,7 +265,8 @@ import {
     }
 
     async function shareApi(path, options) {
-      const res = await fetch(`${bridgeBase()}${path}`, { cache: 'no-store', ...options });
+      if (!servedByBridge) throw new Error('Open WebScrcpy directly on your bridge to use Share. On the host, use http://127.0.0.1:8765.');
+      const res = await fetch(`${location.origin}${path}`, { cache: 'no-store', ...options });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.message || `Bridge returned ${res.status}`);
@@ -283,11 +291,11 @@ import {
           const icon = item.kind === 'text' ? 'fa-font' : 'fa-file';
           const actions = item.kind === 'text'
             ? `<button data-copy="${item.id}" class="text-[10px] px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition shrink-0">Copy</button>`
-            : `<a href="${bridgeBase()}/share/${item.id}" download="${encodeURIComponent(item.name)}" class="text-[10px] px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition shrink-0 no-underline">Save</a>`;
+            : `<a href="/share/${item.id}" download class="text-[10px] px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition shrink-0 no-underline">Save</a>`;
           return `<div class="flex items-center gap-2 rounded-lg bg-zinc-950 border border-zinc-800/80 px-2.5 py-2">
             <i class="fa-solid ${icon} text-[10px] text-zinc-500 shrink-0"></i>
             <div class="flex-1 min-w-0">
-              <div class="text-[11px] text-zinc-200 truncate">${item.name}</div>
+              <div class="text-[11px] text-zinc-200 truncate">${escapeShareText(item.name)}</div>
               <div class="text-[9px] text-zinc-500">${fmtBytes(item.size)} · ${when}${item.kind === 'text' ? ' · text' : ''}</div>
             </div>
             ${actions}
@@ -296,9 +304,11 @@ import {
         }).join('');
         list.querySelectorAll('[data-copy]').forEach((btn) => {
           btn.addEventListener('click', async () => {
-            const raw = await fetch(`${bridgeBase()}/share/${btn.dataset.copy}/raw`).then((r) => r.text());
-            try { await navigator.clipboard.writeText(raw); btn.textContent = 'Copied'; }
-            catch { btn.textContent = 'Select manually'; }
+            try {
+              const raw = await (await shareApi(`/share/${btn.dataset.copy}/raw`)).text();
+              try { await navigator.clipboard.writeText(raw); btn.textContent = 'Copied'; }
+              catch { window.prompt('Copy this shared text:', raw); }
+            } catch (err) { alert(err.message); }
             setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
           });
         });
@@ -309,7 +319,8 @@ import {
           });
         });
       } catch (err) {
-        list.innerHTML = `<div class="text-[10px] text-red-400/80 text-center py-4">Bridge unreachable: ${err.message}</div>`;
+        shareBadge.classList.add('hidden');
+        list.innerHTML = `<div class="text-[10px] text-red-400/80 text-center py-4">${escapeShareText(err.message)}</div>`;
       }
     }
 
@@ -923,15 +934,15 @@ import {
       if (!state.wifiPhones.length && !fresh.length && !state.discoverError) {
         const empty = document.createElement('div');
         empty.className = 'px-2 py-2.5 text-[11px] space-y-2 rounded-xl bg-zinc-950/60 border border-zinc-800/80';
-        
+
         const header = document.createElement('div');
         header.className = 'flex items-center gap-2 text-zinc-300 font-medium';
         header.innerHTML = '<i class="fa-solid fa-wifi text-zinc-400 text-xs"></i><span>First time using Wi-Fi?</span>';
-        
+
         const desc = document.createElement('p');
         desc.className = 'text-zinc-500 text-[10px] leading-relaxed';
         desc.textContent = 'Connect your phone with a USB cable once, or setup the Wi-Fi Helper for wireless mirroring.';
-        
+
         const btnHelper = document.createElement('button');
         btnHelper.type = 'button';
         btnHelper.className = 'w-full py-1.5 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-medium transition flex items-center justify-center gap-1.5 border border-zinc-700/60';
@@ -1292,33 +1303,9 @@ import {
         try {
           connection = await device.connect();
         } catch (err) {
-          if (err instanceof AdbDaemonWebUsbDevice.DeviceBusyError) {
-            // The native adb daemon is holding the phone's USB interface.
-            // Ask the bridge to stop it, then retry once automatically.
-            logTerm('Phone is held by the adb daemon — asking the bridge to release it…', 'warn');
-            let released = false;
-            try {
-              const res = await fetch(`${bridgeBase()}/adb/kill-server`, { method: 'POST', cache: 'no-store' });
-              released = (await res.json()).ok === true;
-            } catch {}
-            if (released) {
-              await new Promise((r) => setTimeout(r, 1200));
-              try {
-                connection = await device.connect();
-                logTerm('Released — connected.', 'system');
-              } catch (retryErr) {
-                if (retryErr instanceof AdbDaemonWebUsbDevice.DeviceBusyError) {
-                  logTerm('Still busy after releasing adb. Another program (scrcpy?) is using the phone — close it and try again.', 'error');
-                  return;
-                }
-                throw retryErr;
-              }
-            } else {
-              logTerm('Could not stop the adb daemon. Run "adb kill-server" in your terminal, then try again.\nTip: `adb kill-server` only stops the background daemon — it does not affect your Wi-Fi connection.', 'error');
-              return;
-            }
-          }
           if (!(err instanceof AdbDaemonWebUsbDevice.DeviceBusyError)) throw err;
+          logTerm('USB interface is busy. Disconnect other browser tabs or quit native scrcpy first. If adb is running, stop it with "adb kill-server" when you are done with any adb sessions, then retry.', 'error');
+          return;
         }
 
         await startAdbSession(connection, device.serial, 'usb');
@@ -1497,6 +1484,7 @@ import {
     }
 
     function bridgeBase() {
+      if (servedByBridge) return location.origin;
       return location.protocol === 'https:' ? 'https://127.0.0.1:8766' : 'http://127.0.0.1:8765';
     }
 
@@ -3917,7 +3905,7 @@ import {
     updateConnectionStatus();
     initRemoteControls();
     logTerm(navigator.usb ? 'WebUSB is available. Ready to connect.' : 'WebUSB is not supported in this browser.', navigator.usb ? 'success' : 'error');
- 
+
     const btnToggleManualIp = document.getElementById('btnToggleManualIp');
     const formManualIp = document.getElementById('formManualIp');
     const inputManualIp = document.getElementById('inputManualIp');

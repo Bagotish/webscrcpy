@@ -98,3 +98,8 @@ Files:
 - `wifi-bridge.mjs` — local WebSocket→TCP bridge for wireless
 - `tango-bundle.js` — WebADB library (bundled)
 - `scrcpy-server-v3.3.3` — scrcpy server binary pushed to the phone
+# Local Share and Second Screen
+
+Open `http://127.0.0.1:8765` on the computer running the helper. Share uses the helper's own page, not the public Vercel page. For USB Second Screen, disconnect WebUSB mirroring before launching `second-screen.sh`; keep native adb running while viewing the screen. Stop adb manually only after finishing that session if switching back to WebUSB.
+
+The helper listens on loopback by default. An administrator can explicitly set `WIFI_BRIDGE_LAN_SHARE=1` when starting the helper to test Share on a trusted, isolated network. This mode has no user authentication or transport encryption: do not use it on shared/public networks or expose it to the internet. Screen streaming, remote input and ADB relay remain local-only. Private internet sharing requires additional authenticated transport.

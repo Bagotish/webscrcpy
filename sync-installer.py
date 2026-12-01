@@ -7,7 +7,8 @@ file:  python3 sync-installer.py
 
 Idempotent: re-running replaces the existing blocks instead of duplicating them.
 """
-import sys
+import base64
+from pathlib import Path
 
 
 def read(path):
@@ -36,9 +37,12 @@ def ensure_heredoc(lines, after_line, open_line, end_marker, payload):
     lines[idx + 1:idx + 1] = block
 
 
-# Second-screen mode ships three files: the page the tablet loads and the two
-# macOS helpers the bridge drives (capture and event injection).
-SECOND_SCREEN_FILES = [
+# Browser assets and the macOS Second Screen launcher and helpers.
+MAC_ASSETS = [
+    ('index.html', 'APP_PAGE_EOF', 'index.html'),
+    ('app.js', 'APP_JS_EOF', 'app.js'),
+    ('tango-bundle.js', 'TANGO_EOF', 'tango-bundle.js'),
+    ('second-screen.sh', 'SECOND_SCREEN_SH_EOF', 'second-screen.sh'),
     ('second-screen.html', 'SECOND_SCREEN_PAGE_EOF', 'second-screen.html'),
     ('second-screen-stream.py', 'SECOND_SCREEN_STREAM_EOF', 'second-screen-stream.py'),
     ('second-screen-input.py', 'SECOND_SCREEN_INPUT_EOF', 'second-screen-input.py'),
@@ -53,16 +57,19 @@ def sync_sh():
     replace_heredoc(lines, "cat << 'BRIDGE_EOF' > \"$INSTALL_DIR/wifi-bridge.mjs\"", 'BRIDGE_EOF', bridge)
 
     after = 'BRIDGE_EOF'
-    for source, marker, target in SECOND_SCREEN_FILES:
+    for source, marker, target in MAC_ASSETS:
         payload = read(source)
         ensure_heredoc(
             lines, after,
             f"cat << '{marker}' > \"$INSTALL_DIR/{target}\"", marker, payload)
         after = marker
 
+    # Decode the binary once, avoiding platform-specific base64 flags.
+    ensure_heredoc(lines, after, 'cat << \'SERVER_B64_EOF\' | "$NODE_BIN" -e \'let s=""; process.stdin.on("data",c=>s+=c); process.stdin.on("end",()=>require("fs").writeFileSync(process.argv[1],Buffer.from(s,"base64")))\' "$INSTALL_DIR/scrcpy-server-v3.3.3"', 'SERVER_B64_EOF', [base64.b64encode(Path('scrcpy-server-v3.3.3').read_bytes()).decode()])
+
     open('install-mac.sh', 'w').write('\n'.join(lines))
     print(f'install-mac.sh: mdns.mjs ({len(mdns)}) + wifi-bridge.mjs ({len(bridge)})'
-          f' + {len(SECOND_SCREEN_FILES)} second-screen files')
+          f' + {len(MAC_ASSETS)} text assets and scrcpy server')
 
 
 def sync_ps1():
@@ -83,6 +90,21 @@ def sync_ps1():
 
     replace_heredoc(lines, "$mdnsCode = @'", "'@", mdns)
     replace_heredoc(lines, "$bridgeCode = @'", "'@", bridge)
+
+    # Windows ships the same browser assets, encoded to preserve exact bytes.
+    start_marker = '# BEGIN WEB APP ASSETS'
+    end_marker = '# END WEB APP ASSETS'
+    if start_marker in lines:
+        start = lines.index(start_marker)
+        end = lines.index(end_marker)
+        del lines[start:end + 1]
+    else:
+        start = lines.index('$bridgeFile = "$installDir\\wifi-bridge.mjs"') + 1
+    block = [start_marker]
+    for source in ['index.html', 'app.js', 'tango-bundle.js', 'scrcpy-server-v3.3.3']:
+        encoded = base64.b64encode(Path(source).read_bytes()).decode()
+        block.append(f'[IO.File]::WriteAllBytes("$installDir\\{source}", [Convert]::FromBase64String(\'{encoded}\'))')
+    lines[start:start] = block + [end_marker]
 
     open('install-windows.ps1', 'w').write('\n'.join(lines))
     print(f'install-windows.ps1: mdns.mjs ({len(mdns)}) + wifi-bridge.mjs ({len(bridge)})')
