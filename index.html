@@ -773,13 +773,19 @@
       <div class="flex items-center gap-2">
         <i class="fa-solid fa-right-left text-xs text-zinc-400"></i>
         <span class="text-xs font-semibold text-zinc-200">Share</span>
-        <span class="text-[10px] text-zinc-500">text · files · folders — any device on this bridge</span>
+        <span class="text-[10px] text-zinc-500">Encrypted · any device</span>
       </div>
       <button id="btnCloseShare" class="w-6 h-6 rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800 transition flex items-center justify-center">
         <i class="fa-solid fa-xmark text-xs"></i>
       </button>
     </div>
 
+    <div class="rounded-xl bg-zinc-950 border border-zinc-800/80 p-3 space-y-2">
+      <label for="sharePairCode" class="text-xs text-zinc-300">Private pairing code</label>
+      <input id="sharePairCode" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Enter the same code on each device" class="w-full bg-zinc-900 border border-zinc-700 rounded-lg p-2 text-xs text-zinc-200">
+      <div class="flex gap-2 text-xs"><button id="btnShareGenerate" class="bg-zinc-800 rounded px-2 py-1">Create code</button><button id="btnShareJoin" class="bg-zinc-100 text-zinc-900 rounded px-2 py-1">Pair</button><button id="btnShareLeave" class="bg-zinc-800 rounded px-2 py-1">Unpair</button></div>
+      <div id="sharePairStatus" class="text-[10px] text-zinc-400">Create a code on one device and enter it on another. Keep it private.</div>
+    </div>
     <!-- Text -->
     <div class="rounded-xl bg-zinc-950 border border-zinc-800/80 p-3 space-y-2">
       <div class="flex items-center justify-between">
@@ -814,7 +820,7 @@
     <div id="shareList" class="flex-1 min-h-0 overflow-y-auto term-scroll space-y-1.5 pr-1"></div>
 
     <div class="flex items-center justify-between text-[10px] text-zinc-600 px-1">
-      <span id="shareFoot">Items expire after 24h · stored on this Mac only</span>
+      <span id="shareFoot">Encrypted · 24h expiry · 3 MiB/item · 20 items</span>
       <button id="btnShareRefresh" type="button" title="Refresh" class="text-zinc-500 hover:text-zinc-200 transition"><i class="fa-solid fa-rotate text-[10px]"></i></button>
     </div>
   </div>

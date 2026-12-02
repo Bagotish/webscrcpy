@@ -264,19 +264,92 @@ import {
       return `${(n / 1073741824).toFixed(2)} GB`;
     }
 
-    async function shareApi(path, options) {
-      if (!servedByBridge) throw new Error('Open WebScrcpy directly on your bridge to use Share. On the host, use http://127.0.0.1:8765.');
-      const res = await fetch(`${location.origin}${path}`, { cache: 'no-store', ...options });
+    const shareLimit = 3 * 1024 * 1024;
+    let shareSession = null;
+    let pairingAttempt = 0;
+    const shareCode = document.getElementById('sharePairCode');
+    const shareStatus = document.getElementById('sharePairStatus');
+    const shareEncoder = new TextEncoder();
+    const shareDecoder = new TextDecoder();
+    function shareEncode(bytes) {
+      let s = '';
+      for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+    function shareDecode(s) { return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); }
+    async function pairShare(code) {
+      const attempt = ++pairingAttempt;
+      if (servedByBridge) throw new Error('Open https://webscrcpy.vercel.app on all devices to pair.');
+      if (!crypto.subtle) throw new Error('Open https://webscrcpy.vercel.app to use encrypted Share.');
+      if (!/^[A-Za-z0-9_-]{43}$/.test(code) || shareDecode(code).length !== 32) throw new Error('Enter a complete generated pairing code.');
+      const seed = shareDecode(code);
+      const master = await crypto.subtle.importKey('raw', seed, 'HKDF', false, ['deriveBits', 'deriveKey']);
+      const params = (info) => ({ name: 'HKDF', hash: 'SHA-256', salt: shareEncoder.encode('webscrcpy-share-v1'), info: shareEncoder.encode(info) });
+      const mailbox = Array.from(new Uint8Array(await crypto.subtle.deriveBits(params('mailbox'), master, 256)), b => b.toString(16).padStart(2, '0')).join('');
+      const key = await crypto.subtle.deriveKey(params('encryption'), master, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      const session = { mailbox, key };
+      await cloudShare(session);
+      if (attempt !== pairingAttempt) return false;
+      shareSession = session;
+      shareStatus.textContent = 'Paired. Enter the same code on your other devices.';
+      refreshShareList();
+      return true;
+    }
+    async function shareSeal(session, bytes, kind) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: shareEncoder.encode(kind) }, session.key, bytes);
+      return shareEncode(new Uint8Array(await new Blob([iv, encrypted]).arrayBuffer()));
+    }
+    async function shareOpen(session, value, kind) {
+      const bytes = shareDecode(value);
+      return crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: shareEncoder.encode(kind) }, session.key, bytes.slice(12));
+    }
+    async function cloudShare(session, id = '', options = {}) {
+      const res = await fetch(`/api/share${id ? '?id=' + encodeURIComponent(id) : ''}`, { cache: 'no-store', ...options, headers: { 'x-share-mailbox': session.mailbox, ...options.headers } });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(body.message || `Bridge returned ${res.status}`);
+        throw new Error(body.message || `Cloud Share returned ${res.status}`);
       }
-      return res;
+      return res.json();
     }
+    async function shareApi(path, options = {}) {
+      if (servedByBridge) throw new Error('Open https://webscrcpy.vercel.app on all devices to use Cloud Share.');
+      const session = shareSession;
+      if (!session) throw new Error('Create or enter a pairing code first.');
+      const url = new URL(path, location.origin);
+      const id = url.pathname.split('/')[2] || '';
+      if (options.method === 'POST') {
+        const isText = id === 'text';
+        const text = isText ? JSON.parse(options.body) : null;
+        const blob = isText ? new Blob([text.text]) : options.body;
+        if (blob.size > shareLimit) throw new Error('Cloud Share limit is 3 MiB per item.');
+        const meta = { kind: isText ? 'text' : 'file', name: String(isText ? text.name : url.searchParams.get('name') || 'file').slice(0, 200), size: blob.size, at: Date.now() };
+        const [encryptedMeta, data] = await Promise.all([shareSeal(session, shareEncoder.encode(JSON.stringify(meta)), 'meta'), shareSeal(session, await blob.arrayBuffer(), 'data')]);
+        return Response.json(await cloudShare(session, '', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ meta: encryptedMeta, data }) }));
+      }
+      if (options.method === 'DELETE') return Response.json(await cloudShare(session, id, { method: 'DELETE' }));
+      if (id) return new Response(await shareOpen(session, (await cloudShare(session, id)).data, 'data'));
+      const result = await cloudShare(session);
+      const items = await Promise.all(result.items.map(async item => {
+        if (!/^[a-f0-9-]{36}$/.test(item.id)) throw new Error('Invalid item ID.');
+        const meta = JSON.parse(shareDecoder.decode(await shareOpen(session, item.meta, 'meta')));
+        return { ...meta, id: item.id };
+      }));
+      if (session !== shareSession) throw new Error('Pairing changed. Refresh the list.');
+      return Response.json({ items });
+    }
+    document.getElementById('btnShareGenerate').onclick = () => {
+      shareCode.value = shareEncode(crypto.getRandomValues(new Uint8Array(32)));
+      shareCode.type = 'text';
+      pairShare(shareCode.value).catch(err => { shareStatus.textContent = err.message; });
+    };
+    document.getElementById('btnShareJoin').onclick = () => pairShare(shareCode.value.trim()).then(paired => { if (paired) shareCode.type = 'password'; }).catch(err => { shareStatus.textContent = err.message; });
+    document.getElementById('btnShareLeave').onclick = () => { pairingAttempt++; shareSession = null; shareCode.value = ''; shareCode.type = 'password'; shareStatus.textContent = 'Unpaired.'; refreshShareList(); };
 
     async function refreshShareList() {
       const list = document.getElementById('shareList');
       if (!list) return;
+      const session = shareSession;
       try {
         const res = await shareApi('/share');
         const body = await res.json();
@@ -291,7 +364,7 @@ import {
           const icon = item.kind === 'text' ? 'fa-font' : 'fa-file';
           const actions = item.kind === 'text'
             ? `<button data-copy="${item.id}" class="text-[10px] px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition shrink-0">Copy</button>`
-            : `<a href="/share/${item.id}" download class="text-[10px] px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition shrink-0 no-underline">Save</a>`;
+            : `<button data-save="${item.id}" class="text-[10px] px-2 py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition shrink-0">Save</button>`;
           return `<div class="flex items-center gap-2 rounded-lg bg-zinc-950 border border-zinc-800/80 px-2.5 py-2">
             <i class="fa-solid ${icon} text-[10px] text-zinc-500 shrink-0"></i>
             <div class="flex-1 min-w-0">
@@ -302,6 +375,15 @@ import {
             <button data-del="${item.id}" title="Remove" class="text-zinc-600 hover:text-red-400 transition shrink-0"><i class="fa-solid fa-xmark text-[10px]"></i></button>
           </div>`;
         }).join('');
+        list.querySelectorAll('[data-save]').forEach(btn => btn.onclick = async () => {
+          try {
+            const item = items.find(i => i.id === btn.dataset.save);
+            const blob = await (await shareApi(`/share/${item.id}`)).blob();
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a'); link.href = url; link.download = item.name; link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
+          } catch (err) { alert(err.message); }
+        });
         list.querySelectorAll('[data-copy]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             try {
@@ -319,6 +401,7 @@ import {
           });
         });
       } catch (err) {
+        if (session !== shareSession) return;
         shareBadge.classList.add('hidden');
         list.innerHTML = `<div class="text-[10px] text-red-400/80 text-center py-4">${escapeShareText(err.message)}</div>`;
       }
@@ -340,7 +423,7 @@ import {
       const label = document.getElementById('shareUploadLabel');
       const box = document.getElementById('shareUpload');
       const arr = [...files];
-      for (let i = 0; i < arr.length; i++) {
+      try { for (let i = 0; i < arr.length; i++) {
         const f = arr[i];
         // Folders arrive as webkitRelativePath; zip the top folder client-side.
         const rel = f.webkitRelativePath || f.name;
@@ -361,12 +444,14 @@ import {
           headers: { 'content-type': 'application/octet-stream' },
           body: f,
         });
+      } } finally {
+        box.classList.add('hidden');
+        refreshShareList();
       }
-      box.classList.add('hidden');
-      refreshShareList();
     }
 
     async function shareUploadFolderZipped(folderName, files) {
+      if (files.length > 65535 || files.reduce((sum, file) => sum + file.size, 0) > shareLimit) throw new Error('Folder exceeds the 3 MiB Share limit.');
       // Minimal ZIP (store, no compression) built in the browser — folders go
       // over as one archive the other side can unzip.
       const enc = new TextEncoder();
@@ -400,12 +485,12 @@ import {
         const nameBytes = enc.encode(rel);
         const crc = crc32(data);
         const local = new Uint8Array([
-          ...u32(0x04034b50), ...u16(20), ...u16(0), ...u16(0), ...u16(dosTime.time), ...u16(dosTime.date),
+          ...u32(0x04034b50), ...u16(20), ...u16(0x800), ...u16(0), ...u16(dosTime.time), ...u16(dosTime.date),
           ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nameBytes.length), ...u16(0), ...nameBytes,
         ]);
         chunks.push(local, data);
         central.push(new Uint8Array([
-          ...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0), ...u16(0), ...u16(dosTime.time), ...u16(dosTime.date),
+          ...u32(0x02014b50), ...u16(20), ...u16(20), ...u16(0x800), ...u16(0), ...u16(dosTime.time), ...u16(dosTime.date),
           ...u32(crc), ...u32(data.length), ...u32(data.length), ...u16(nameBytes.length), ...u16(0), ...u16(0),
           ...u16(0), ...u16(0), ...u32(0), ...u32(offset), ...nameBytes,
         ]));
@@ -448,6 +533,9 @@ import {
     });
     document.getElementById('btnCloseShare').addEventListener('click', () => toggleShare(false));
     document.getElementById('btnShareRefresh').addEventListener('click', () => refreshShareList());
+    setInterval(() => {
+      if (shareSession && !sharePanel.classList.contains('closed') && !document.hidden) refreshShareList();
+    }, 10000);
     document.getElementById('btnShareSendText').addEventListener('click', () => {
       shareSendText(document.getElementById('shareText').value).catch((err) => alert(err.message));
     });
