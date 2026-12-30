@@ -1504,10 +1504,10 @@ cat << 'APP_PAGE_EOF' > "$INSTALL_DIR/index.html"
       <button id="btnDownloadHelper" title="Wi-Fi Bridge Helper" class="w-8 h-8 rounded-full border border-zinc-800/60 bg-zinc-900/50 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition flex items-center justify-center">
         <i class="fa-solid fa-wifi text-xs"></i>
       </button>
-      <button id="btnSecondScreen" title="Second Screen (USB)" class="w-8 h-8 rounded-full border border-zinc-800/60 bg-zinc-900/50 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition flex items-center justify-center">
+      <button id="btnSecondScreen" title="Second Screen (USB)" hidden class="w-8 h-8 rounded-full border border-zinc-800/60 bg-zinc-900/50 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition items-center justify-center">
         <i class="fa-solid fa-display text-xs"></i>
       </button>
-      <button id="btnShare" title="Share — text, files, folders between your devices" class="w-8 h-8 rounded-full border border-zinc-800/60 bg-zinc-900/50 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition flex items-center justify-center relative">
+      <button id="btnShare" title="Share — text, files, folders between your devices" hidden class="w-8 h-8 rounded-full border border-zinc-800/60 bg-zinc-900/50 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition items-center justify-center relative">
         <i class="fa-solid fa-right-left text-xs"></i>
         <span id="shareBadge" class="hidden absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400 ring-2 ring-zinc-950"></span>
       </button>
