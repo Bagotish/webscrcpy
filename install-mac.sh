@@ -1360,6 +1360,7 @@ cat << 'APP_PAGE_EOF' > "$INSTALL_DIR/index.html"
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>WebScrcpy — Mirror & Control Android from Your Browser</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='1' y='1' width='30' height='30' rx='8' fill='%23111827'/%3E%3Cpath d='M17 9H8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h9m-5 0v4m-3 0h7' fill='none' stroke='%2367e8f9' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='19' y='7' width='8' height='19' rx='2.5' fill='%236ee7b7'/%3E%3Cpath d='M22 22.5h2' stroke='%23111827' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E">
   <meta name="description" content="Mirror and control your Android phone from a web browser over USB or Wi-Fi. No app install needed.">
   <meta property="og:title" content="WebScrcpy — Android Mirroring in Your Browser">
   <meta property="og:description" content="Mirror and control your Android phone from a web browser over USB or Wi-Fi. No app install needed.">
